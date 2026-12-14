@@ -1,0 +1,42 @@
+name: sync-to-github
+
+# 以 Gitea 为唯一信源：push 到 main 后把当前分支与标签镜像到 GitHub。
+# GitHub 侧的改动会被强制覆盖（--force），请只在 Gitea 侧提交。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-to-github
+  cancel-in-progress: true
+
+env:
+  GH_REPO: zzj2039/astrbot_plugin_session_model_sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出完整代码与标签
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 推送到 GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GH_SYNC_TOKEN }}
+        run: |
+          git config --global user.name "Astar"
+          git config --global user.email "astar@wdsj.pro"
+          git fetch --tags --force origin || true
+
+          # token 走凭据文件，不出现在命令行里，避免被日志带出来
+          printf 'https://x-access-token:%s@github.com\n' "$GH_TOKEN" > "$HOME/.git-credentials"
+          git config --global credential.helper 'store --file=$HOME/.git-credentials'
+
+          git push --force "https://github.com/${GH_REPO}.git" HEAD:main --tags
+
+      - name: 清掉凭据
+        if: always()
+        run: rm -f "$HOME/.git-credentials"
