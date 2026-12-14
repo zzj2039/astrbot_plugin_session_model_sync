@@ -15,6 +15,8 @@ AstrBot WebChat 前端把「每个会话用哪个服务商 / 模型」存在浏�
 
 本插件**不覆盖**前端选择，只做事后核对。
 
+> 启用：装好后重载插件；全新目录建议完整重启一次 AstrBot。
+
 ## 工作原理
 
 1. 在 `OnLLMRequestEvent` 算出本次请求真正会用的 `provider / model`
@@ -34,15 +36,6 @@ AstrBot WebChat 前端把「每个会话用哪个服务商 / 模型」存在浏�
 - `call_event_hook` 不看 hook 返回值，只认 `event.is_stopped()`，因此阻断必须 `event.stop_event()`。
 - 阻断后框架会拿 `turn.request_stop` 撞上 `None` 抛一次 `AttributeError` 并给前端发一条错误气泡；
   插件把那条文案接管成了「已拦截：本次模型与该会话基准不一致。」
-
-## 安装
-
-```bash
-cd AstrBot/data/plugins
-git clone https://wdsj.pro:1024/JFServer_Project/astrbot_plugin_session_model_sync.git astrbot_plugin_session_model_sync
-```
-
-装好后需要**重载插件**（新目录建议完整重启一次 AstrBot）。
 
 ## 命令
 
