@@ -52,6 +52,8 @@ except Exception:  # pragma: no cover - 老版本兜底
 
 PLUGIN_NAME = "astrbot_plugin_session_model_sync"
 STORE = DATA_ROOT / "plugin_data" / PLUGIN_NAME / "baselines.json"
+# 「最后使用时间」写盘节流：内存每轮都刷新，落盘最多每 5 分钟一次
+TOUCH_FLUSH_INTERVAL = 300.0
 
 
 def _fmt_time(ts: float) -> str:
@@ -93,6 +95,7 @@ class SessionModelGuard(Star):
         # 被拦下的那一轮：umo -> {prompt, image_urls, provider_id, model, expires_at}
         self._pending: dict[str, dict] = {}
         self._cleanup_task: asyncio.Task | None = None
+        self._last_touch_flush = 0.0
         self._load()
         self._register_page_api()
 
@@ -193,6 +196,15 @@ class SessionModelGuard(Star):
             "updated_at": time.time(),
         }
         logger.info(f"[{PLUGIN_NAME}] 基准更新 {umo} -> {_label(provider_id, model)}")
+        await self._flush()
+
+    async def _touch_baseline(self, record: dict) -> None:
+        """记录「最后一次对话时间」：只改内存，写盘按 TOUCH_FLUSH_INTERVAL 节流。"""
+        now = time.time()
+        record["updated_at"] = now
+        if now - self._last_touch_flush < TOUCH_FLUSH_INTERVAL:
+            return
+        self._last_touch_flush = now
         await self._flush()
 
     def _prune_pending(self) -> None:
@@ -478,6 +490,8 @@ class SessionModelGuard(Star):
             return
 
         if self._same_as_baseline(baseline, actual, compare_model):
+            # 这轮真的用了基准模型：刷新「最后使用时间」（滑动窗口），节流写盘
+            await self._touch_baseline(baseline)
             return
 
         # 记下被拦的这一轮，供 /confirm 重跑
