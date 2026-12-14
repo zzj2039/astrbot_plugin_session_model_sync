@@ -1,0 +1,43 @@
+{
+  "enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "启用会话模型一致性守护",
+    "hint": "关闭后插件完全不介入，行为恢复成原版"
+  },
+  "platforms": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [
+      "webchat"
+    ],
+    "description": "生效的平台 ID",
+    "hint": "默认只有 webchat；其他平台本来就有各自的模型配置"
+  },
+  "block": {
+    "type": "bool",
+    "default": true,
+    "description": "不一致时拦截请求",
+    "hint": "开启：拦下来不发，提示发 /confirm（推荐）。关闭：只提示一句，照常发送"
+  },
+  "compare_model": {
+    "type": "bool",
+    "default": true,
+    "description": "同时比对模型名",
+    "hint": "开启：同一服务商但换了具体模型也会拦。关闭：只看服务商是否变化"
+  },
+  "pending_ttl_minutes": {
+    "type": "int",
+    "default": 30,
+    "description": "/confirm 可重跑被拦那轮的有效期（分钟）",
+    "hint": "超过有效期后 /confirm 只更新基准，不重跑；最小 1 分钟"
+  },
+  "send_end_frame": {
+    "type": "bool",
+    "default": false,
+    "description": "拦截后手动补 webchat 的结束帧",
+    "hint": "默认关闭，靠框架的拦截回执收尾。若实测发现前端一直转圈，再打开这个开关"
+  }
+}
