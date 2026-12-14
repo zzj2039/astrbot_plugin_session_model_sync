@@ -25,7 +25,7 @@ help: |-
     1. 被拦下的那轮不会进入会话历史，重跑不会造成上下文重复；
     2. /confirm 的重放缓存只在内存里，默认 30 分钟，重启后失效；
     3. 带图片 / 文件的那轮重放可能失败（附件是临时文件），必要时手动重发。
-version: 2.2.0
+version: 2.3.0
 author: Astar
 astrbot_version: ">=4.17.0"
 support_platforms:

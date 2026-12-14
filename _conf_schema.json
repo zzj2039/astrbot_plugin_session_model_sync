@@ -40,6 +40,12 @@
     "description": "基准保留天数",
     "hint": "超过这个天数的基准会被自动清理，按「无基准」重新记录（厂商侧缓存同样过期，留着没意义）。填 0 表示永不过期"
   },
+  "cleanup_interval_minutes": {
+    "type": "int",
+    "default": 60,
+    "description": "后台清理间隔（分钟）",
+    "hint": "插件后台定期清理过期基准和「会话已删除」的记录，与有没有人打开页面无关。填 0 关闭后台清理"
+  },
   "send_end_frame": {
     "type": "bool",
     "default": false,

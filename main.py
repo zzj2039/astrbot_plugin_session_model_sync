@@ -92,6 +92,7 @@ class SessionModelGuard(Star):
         self._baselines: dict[str, dict] = {}
         # 被拦下的那一轮：umo -> {prompt, image_urls, provider_id, model, expires_at}
         self._pending: dict[str, dict] = {}
+        self._cleanup_task: asyncio.Task | None = None
         self._load()
         self._register_page_api()
 
@@ -128,6 +129,15 @@ class SessionModelGuard(Star):
     @property
     def retention_seconds(self) -> float:
         return self.retention_days * 86400
+
+    @property
+    def cleanup_interval(self) -> float:
+        """后台清理间隔（秒）；0 表示关闭后台清理。"""
+        try:
+            minutes = float(self.config.get("cleanup_interval_minutes", 60))
+        except (TypeError, ValueError):
+            minutes = 60.0
+        return max(0.0, minutes * 60)
 
     @property
     def pending_ttl(self) -> float:
@@ -219,6 +229,72 @@ class SessionModelGuard(Star):
             )
         return len(removed)
 
+    async def _fetch_session_map(self, session_ids: list[str]) -> dict | None:
+        """session_id -> PlatformSession；读库失败返回 None，此时不做清理。"""
+        if not session_ids:
+            return {}
+        try:
+            found = await self.context.get_db().get_platform_sessions_by_ids(
+                session_ids
+            )
+            return {str(item.session_id): item for item in found}
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{PLUGIN_NAME}] 读取会话信息失败，本次跳过清理：{e}")
+            return None
+
+    async def _drop_orphans(self, session_map: dict) -> int:
+        """删掉会话已不存在的基准。"""
+        removed = 0
+        for umo in list(self._baselines):
+            if umo.rsplit("!", 1)[-1] not in session_map:
+                self._baselines.pop(umo, None)
+                self._pending.pop(umo, None)
+                removed += 1
+        if removed:
+            await self._flush()
+            logger.info(f"[{PLUGIN_NAME}] 清理 {removed} 条会话已删除的基准")
+        return removed
+
+    async def _cleanup_once(self) -> tuple[int, int]:
+        expired = await self._prune_expired()
+        session_map = await self._fetch_session_map(
+            [umo.rsplit("!", 1)[-1] for umo in self._baselines]
+        )
+        orphaned = 0 if session_map is None else await self._drop_orphans(session_map)
+        return expired, orphaned
+
+    async def _cleanup_loop(self, interval: float) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                expired, orphaned = await self._cleanup_once()
+                if expired or orphaned:
+                    logger.info(
+                        f"[{PLUGIN_NAME}] 后台清理：过期 {expired} 条，会话已删 {orphaned} 条"
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[{PLUGIN_NAME}] 后台清理失败：{e}")
+
+    # ------------------------------------------------------------- 生命周期
+
+    async def initialize(self) -> None:
+        """启动后台清理：过期与孤儿记录不必等人打开页面才处理。"""
+        interval = self.cleanup_interval
+        if interval <= 0:
+            return
+        if self._cleanup_task is None or self._cleanup_task.done():
+            self._cleanup_task = asyncio.create_task(self._cleanup_loop(interval))
+            logger.info(
+                f"[{PLUGIN_NAME}] 后台清理已启动，每 {interval / 60:g} 分钟检查一次"
+            )
+
+    async def terminate(self) -> None:
+        task, self._cleanup_task = self._cleanup_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
     # ----------------------------------------------------------- 插件页面 API
 
     def _register_page_api(self) -> None:
@@ -243,37 +319,18 @@ class SessionModelGuard(Star):
             "yes",
         )
 
-        # 先确认会话还在不在。数据库读失败时 existing 保持 None，这一轮不清理，
-        # 免得把好记录全干掉。
-        existing: set[str] | None = None
-        titles: dict[str, str] = {}
-        session_ids = [umo.rsplit("!", 1)[-1] for umo in self._baselines]
-        if session_ids:
-            try:
-                found = await self.context.get_db().get_platform_sessions_by_ids(
-                    session_ids
-                )
-                existing = {str(item.session_id) for item in found}
-                for item in found:
-                    name = str(item.display_name or "").strip()
-                    if name:
-                        titles[str(item.session_id)] = name
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"[{PLUGIN_NAME}] 读取会话信息失败，本次不清理：{e}")
-                existing = None
-
+        session_map = await self._fetch_session_map(
+            [umo.rsplit("!", 1)[-1] for umo in self._baselines]
+        )
         pruned = 0
-        if prune and existing is not None:
-            for umo in list(self._baselines):
-                if umo.rsplit("!", 1)[-1] not in existing:
-                    self._baselines.pop(umo, None)
-                    self._pending.pop(umo, None)
-                    pruned += 1
-            if pruned:
-                await self._flush()
-                logger.info(
-                    f"[{PLUGIN_NAME}] 清理 {pruned} 条已删除会话的模型基准"
-                )
+        if prune and session_map is not None:
+            pruned = await self._drop_orphans(session_map)
+
+        titles: dict[str, str] = {}
+        for sid, item in (session_map or {}).items():
+            name = str(item.display_name or "").strip()
+            if name:
+                titles[sid] = name
 
         rows = []
         for umo, record in self._baselines.items():

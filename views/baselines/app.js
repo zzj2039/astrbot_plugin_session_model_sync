@@ -14,8 +14,6 @@ const ui = {
   stamp: el("stamp"),
 };
 
-const AUTO_REFRESH_MS = 30000;
-
 let sessions = [];
 let inFlight = false;
 let noticeTimer = null;
@@ -155,7 +153,7 @@ async function load(options = {}) {
       if (pruned > 0) parts.push(`${pruned} 条会话已删除`);
       showNotice(`已清理 ${cleaned} 条失效记录（${parts.join("、")}）`);
     }
-    ui.stamp.textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN")} · 每 30 秒自动刷新`;
+    ui.stamp.textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN")} · 失效记录由后台自动清理`;
     renderRows();
   } catch (err) {
     showError(`读取失败：${err?.message || err}`);
@@ -168,15 +166,6 @@ async function load(options = {}) {
 // 手动刷新：顺带核对会话是否还在，不在的记录直接清掉
 ui.refresh.addEventListener("click", () => load({ prune: true }));
 ui.search.addEventListener("input", renderRows);
-
-// 定时刷新只读列表，不触发清理
-setInterval(() => {
-  if (!document.hidden) load();
-}, AUTO_REFRESH_MS);
-
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) load();
-});
 
 (async function boot() {
   if (bridge) {
