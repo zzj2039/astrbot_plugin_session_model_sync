@@ -560,6 +560,22 @@ class SessionModelGuard(Star):
 
     # ------------------------------------------------ /confirm：确认换模型
 
+    async def _current_conversation(self, umo: str):
+        """取当前会话的 Conversation 对象；没有就建一个。"""
+        manager = getattr(self.context, "conversation_manager", None)
+        if manager is None:
+            return None
+        try:
+            cid = await manager.get_curr_conversation_id(umo)
+            if not cid:
+                cid = await manager.new_conversation(umo)
+            if not cid:
+                return None
+            return await manager.get_conversation(umo, cid, create_if_not_exists=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{PLUGIN_NAME}] 获取当前会话失败：{e}")
+            return None
+
     async def _confirm(self, event: AstrMessageEvent):
         umo = event.unified_msg_origin
         pending = self._pending.get(umo)
@@ -606,8 +622,20 @@ class SessionModelGuard(Star):
         if model:
             event.set_extra("selected_model", model)
 
+        # 显式请求（request_llm）在 main_session 里会跳过「绑定当前会话」的分支：
+        # 不传 conversation 的话这轮历史不会落库（save_agent_history 直接 False），
+        # 还会把 follow-up 回执判成「未消费」—— 中途插话在回合结束后被重放一遍。
+        conversation = await self._current_conversation(umo)
+        if conversation is None:
+            yield event.plain_result(
+                "找不到当前会话的对话记录，没法重放。请直接重发那条消息。"
+            )
+            return
+
         logger.info(f"[{PLUGIN_NAME}] /confirm 放行 {umo} -> {_label(pid, model)}")
-        request = event.request_llm(prompt=prompt, image_urls=image_urls)
+        request = event.request_llm(
+            prompt=prompt, image_urls=image_urls, conversation=conversation
+        )
         # 显式请求不会被 request.py 的 selected_model 分支覆盖，这里自己钉上模型
         if model:
             request.model = model
