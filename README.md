@@ -39,7 +39,7 @@ AstrBot WebChat 前端把「每个会话用哪个服务商 / 模型」存在浏�
 
 ```bash
 cd AstrBot/data/plugins
-git clone <本仓库地址> astrbot_plugin_session_model_sync
+git clone https://wdsj.pro:1024/JFServer_Project/astrbot_plugin_session_model_sync.git astrbot_plugin_session_model_sync
 ```
 
 装好后需要**重载插件**（新目录建议完整重启一次 AstrBot）。
