@@ -34,6 +34,12 @@
     "description": "/confirm 可重跑被拦那轮的有效期（分钟）",
     "hint": "超过有效期后 /confirm 只更新基准，不重跑；最小 1 分钟"
   },
+  "retention_days": {
+    "type": "int",
+    "default": 7,
+    "description": "基准保留天数",
+    "hint": "超过这个天数的基准会被自动清理，按「无基准」重新记录（厂商侧缓存同样过期，留着没意义）。填 0 表示永不过期"
+  },
   "send_end_frame": {
     "type": "bool",
     "default": false,

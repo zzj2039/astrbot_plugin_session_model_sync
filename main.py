@@ -41,7 +41,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.star import Context, Star, register
-from astrbot.api.web import json_response
+from astrbot.api.web import json_response, request
 
 try:  # 官方 API 取数据目录
     from astrbot.core.utils.astrbot_path import get_astrbot_data_path
@@ -117,6 +117,19 @@ class SessionModelGuard(Star):
         return {str(x).strip().lower() for x in raw if str(x).strip()}
 
     @property
+    def retention_days(self) -> float:
+        """基准保留天数；0 表示永不过期。"""
+        try:
+            days = float(self.config.get("retention_days", 7))
+        except (TypeError, ValueError):
+            days = 7.0
+        return max(0.0, days)
+
+    @property
+    def retention_seconds(self) -> float:
+        return self.retention_days * 86400
+
+    @property
     def pending_ttl(self) -> float:
         try:
             minutes = float(self.config.get("pending_ttl_minutes", 30))
@@ -177,6 +190,35 @@ class SessionModelGuard(Star):
         for key in [k for k, v in self._pending.items() if v.get("expires_at", 0) < now]:
             self._pending.pop(key, None)
 
+    def _baseline_alive(self, record: dict) -> bool:
+        """基准是否还在保留期内。超期就等于没有基准（厂商侧缓存同样过期了）。"""
+        ttl = self.retention_seconds
+        if ttl <= 0:
+            return True
+        return float(record.get("updated_at") or 0) >= time.time() - ttl
+
+    async def _prune_expired(self) -> int:
+        """清掉超过保留期的基准。"""
+        ttl = self.retention_seconds
+        if ttl <= 0:
+            return 0
+        deadline = time.time() - ttl
+        removed = [
+            umo
+            for umo, record in self._baselines.items()
+            if isinstance(record, dict)
+            and float(record.get("updated_at") or 0) < deadline
+        ]
+        for umo in removed:
+            self._baselines.pop(umo, None)
+            self._pending.pop(umo, None)
+        if removed:
+            await self._flush()
+            logger.info(
+                f"[{PLUGIN_NAME}] 清理 {len(removed)} 条超过 {self.retention_days:g} 天的基准"
+            )
+        return len(removed)
+
     # ----------------------------------------------------------- 插件页面 API
 
     def _register_page_api(self) -> None:
@@ -192,7 +234,47 @@ class SessionModelGuard(Star):
             logger.warning(f"[{PLUGIN_NAME}] 注册页面 API 失败：{e}")
 
     async def _api_baselines(self):
+        """基准列表；带 prune=1 时顺带清掉会话已被删除的记录。"""
         self._prune_pending()
+        expired = await self._prune_expired()
+        prune = str(request.query.get("prune", "") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+
+        # 先确认会话还在不在。数据库读失败时 existing 保持 None，这一轮不清理，
+        # 免得把好记录全干掉。
+        existing: set[str] | None = None
+        titles: dict[str, str] = {}
+        session_ids = [umo.rsplit("!", 1)[-1] for umo in self._baselines]
+        if session_ids:
+            try:
+                found = await self.context.get_db().get_platform_sessions_by_ids(
+                    session_ids
+                )
+                existing = {str(item.session_id) for item in found}
+                for item in found:
+                    name = str(item.display_name or "").strip()
+                    if name:
+                        titles[str(item.session_id)] = name
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[{PLUGIN_NAME}] 读取会话信息失败，本次不清理：{e}")
+                existing = None
+
+        pruned = 0
+        if prune and existing is not None:
+            for umo in list(self._baselines):
+                if umo.rsplit("!", 1)[-1] not in existing:
+                    self._baselines.pop(umo, None)
+                    self._pending.pop(umo, None)
+                    pruned += 1
+            if pruned:
+                await self._flush()
+                logger.info(
+                    f"[{PLUGIN_NAME}] 清理 {pruned} 条已删除会话的模型基准"
+                )
+
         rows = []
         for umo, record in self._baselines.items():
             if not isinstance(record, dict):
@@ -221,35 +303,21 @@ class SessionModelGuard(Star):
             )
         rows.sort(key=lambda r: r["updated_at"], reverse=True)
 
-        # 会话标题：优先用户重命名（platform_sessions.display_name），
-        # 其次当前对话标题（conversation.title），都没有就让前端显示用户名
-        titles: dict[str, str] = {}
-        if rows:
+        # 会话标题兜底：重命名（display_name）已在上面拿到，这里补当前对话标题
+        manager = getattr(self.context, "conversation_manager", None)
+        for row in rows:
+            if row["session_id"] in titles or manager is None:
+                continue
             try:
-                sessions = await self.context.get_db().get_platform_sessions_by_ids(
-                    [r["session_id"] for r in rows]
-                )
-                for item in sessions:
-                    name = str(item.display_name or "").strip()
-                    if name:
-                        titles[str(item.session_id)] = name
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"[{PLUGIN_NAME}] 读取会话标题失败：{e}")
-
-            manager = getattr(self.context, "conversation_manager", None)
-            for row in rows:
-                if row["session_id"] in titles or manager is None:
+                cid = await manager.get_curr_conversation_id(row["umo"])
+                if not cid:
                     continue
-                try:
-                    cid = await manager.get_curr_conversation_id(row["umo"])
-                    if not cid:
-                        continue
-                    conversation = await manager.get_conversation(row["umo"], cid)
-                    title = str(getattr(conversation, "title", "") or "").strip()
-                    if title:
-                        titles[row["session_id"]] = title
-                except Exception:  # noqa: BLE001, S110
-                    continue
+                conversation = await manager.get_conversation(row["umo"], cid)
+                title = str(getattr(conversation, "title", "") or "").strip()
+                if title:
+                    titles[row["session_id"]] = title
+            except Exception:  # noqa: BLE001, S110
+                continue
 
         for row in rows:
             row["title"] = titles.get(row["session_id"], "")
@@ -259,6 +327,8 @@ class SessionModelGuard(Star):
                 "sessions": rows,
                 "count": len(rows),
                 "pending_count": sum(1 for r in rows if r["pending"]),
+                "pruned": pruned,
+                "expired": expired,
                 "now": time.time(),
             }
         )
@@ -338,6 +408,14 @@ class SessionModelGuard(Star):
         )
 
         baseline = self._baselines.get(umo)
+        if baseline is not None and not self._baseline_alive(baseline):
+            # 超过保留期：厂商侧缓存也早没了，当作没有基准重新记
+            self._baselines.pop(umo, None)
+            baseline = None
+            logger.info(
+                f"[{PLUGIN_NAME}] {umo} 的基准超过 {self.retention_days:g} 天，按无基准处理"
+            )
+
         if baseline is None:
             await self._set_baseline(umo, *actual)
             return

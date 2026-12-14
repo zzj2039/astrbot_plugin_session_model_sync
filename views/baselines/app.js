@@ -5,6 +5,7 @@ const ui = {
   refresh: el("refresh"),
   search: el("search"),
   error: el("error"),
+  notice: el("notice"),
   table: el("table"),
   rows: el("rows"),
   empty: el("empty"),
@@ -13,7 +14,11 @@ const ui = {
   stamp: el("stamp"),
 };
 
+const AUTO_REFRESH_MS = 30000;
+
 let sessions = [];
+let inFlight = false;
+let noticeTimer = null;
 
 function showError(message) {
   ui.error.hidden = false;
@@ -23,6 +28,16 @@ function showError(message) {
 function clearError() {
   ui.error.hidden = true;
   ui.error.textContent = "";
+}
+
+function showNotice(message, ms = 6000) {
+  if (!ui.notice) return;
+  ui.notice.hidden = false;
+  ui.notice.textContent = message;
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    ui.notice.hidden = true;
+  }, ms);
 }
 
 function relativeTime(seconds) {
@@ -112,15 +127,18 @@ function renderRows() {
   }
 }
 
-async function load() {
+async function load(options = {}) {
   if (!bridge) {
     showError("找不到插件视图 SDK，请在 AstrBot 面板的插件页面中打开这个视图。");
     return;
   }
+  if (inFlight) return;
+  inFlight = true;
   ui.refresh.disabled = true;
   clearError();
   try {
-    const response = await bridge.apiGet("baselines");
+    const params = options.prune ? { prune: 1 } : undefined;
+    const response = await bridge.apiGet("baselines", params);
     const payload =
       response && !Array.isArray(response.sessions) && response.data
         ? response.data
@@ -128,17 +146,37 @@ async function load() {
     sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
     ui.statCount.textContent = String(payload?.count ?? sessions.length);
     ui.statPending.textContent = String(payload?.pending_count ?? 0);
-    ui.stamp.textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN")}`;
+    const pruned = Number(payload?.pruned ?? 0);
+    const expired = Number(payload?.expired ?? 0);
+    const cleaned = pruned + expired;
+    if (cleaned > 0) {
+      const parts = [];
+      if (expired > 0) parts.push(`${expired} 条超过保留期`);
+      if (pruned > 0) parts.push(`${pruned} 条会话已删除`);
+      showNotice(`已清理 ${cleaned} 条失效记录（${parts.join("、")}）`);
+    }
+    ui.stamp.textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN")} · 每 30 秒自动刷新`;
     renderRows();
   } catch (err) {
     showError(`读取失败：${err?.message || err}`);
   } finally {
+    inFlight = false;
     ui.refresh.disabled = false;
   }
 }
 
-ui.refresh.addEventListener("click", load);
+// 手动刷新：顺带核对会话是否还在，不在的记录直接清掉
+ui.refresh.addEventListener("click", () => load({ prune: true }));
 ui.search.addEventListener("input", renderRows);
+
+// 定时刷新只读列表，不触发清理
+setInterval(() => {
+  if (!document.hidden) load();
+}, AUTO_REFRESH_MS);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) load();
+});
 
 (async function boot() {
   if (bridge) {

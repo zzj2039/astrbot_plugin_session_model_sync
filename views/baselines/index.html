@@ -93,6 +93,15 @@
         border: 1px solid #e3b4b4;
         border-radius: 8px;
       }
+      .notice {
+        margin-bottom: 14px;
+        padding: 10px 14px;
+        color: #2f6b46;
+        background: #eef7f1;
+        border: 1px solid #cfe6d8;
+        border-radius: 8px;
+        font-size: 13px;
+      }
       @media (prefers-color-scheme: dark) {
         body { background: #161618; color: #f2f2f4; }
         .sub, .meta, th, .muted { color: #98989f; }
@@ -105,6 +114,7 @@
         .badge--warn { background: #2b2213; border-color: #4d3a1c; color: #d8ab6a; }
         .badge--dead { background: #2b1717; border-color: #4d2626; color: #d88a8a; }
         .error { background: #241618; border-color: #4d2626; }
+        .notice { background: #17251c; border-color: #2b4433; color: #8fd0a8; }
       }
     </style>
   </head>
@@ -130,6 +140,7 @@
       <input id="search" type="search" placeholder="搜索用户名、会话 ID 或服务商" autocomplete="off" />
 
       <div id="error" class="error" hidden></div>
+      <div id="notice" class="notice" hidden></div>
 
       <table id="table" hidden>
         <thead>
